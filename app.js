@@ -26,11 +26,29 @@ function getStoredChoice(key, choices, fallback) {
   return choices.includes(saved) ? saved : fallback;
 }
 
+function normalizePlayerColor(color) {
+  if (color === "w" || color === "white") return "w";
+  if (color === "b" || color === "black") return "b";
+  return null;
+}
+
+function readGameStart(event) {
+  const game = event.game || {};
+  const opponent = game.opponent || event.opponent || {};
+  const opponentName = opponent.username || opponent.name || opponent.user?.name || "";
+  return {
+    gameId: event.gameId || game.id,
+    color: normalizePlayerColor(event.color || game.color),
+    opponentName,
+  };
+}
+
 let accessToken = sessionStorage.getItem(tokenStorageKey);
 let clientId = localStorage.getItem(clientStorageKey) || "";
 let pieceSet = getStoredChoice(pieceSetStorageKey, pieceSets, "maestro");
 let boardTheme = getStoredChoice(boardThemeStorageKey, boardThemes, "maple");
 let accountName = "";
+let accountId = "";
 let rated = true;
 let activeGame = null;
 let selectedSquare = null;
@@ -426,14 +444,14 @@ async function watchEvents() {
       setConnection(true, "Lichess connected");
       await readNdjson(response, (event) => {
         if (event.type === "gameStart" && searchController) {
-          const gameId = event.gameId || event.game?.id;
+          const game = readGameStart(event);
           const search = searchController;
           searchController = null;
           search.abort();
           $("#cancel-search").classList.add("hidden");
           document.querySelectorAll(".pair-tile").forEach((tile) => { tile.disabled = false; });
           setSearchStatus("Opponent found. Opening your game…");
-          startLichessGame(gameId, event.color);
+          startLichessGame(game.gameId, game.color, game.opponentName);
         } else if (event.type === "gameFinish" && activeGame && (event.game?.id || event.gameId) === activeGame.gameId) {
           activeGame.status = event.game.status || "finished";
           renderBoard();
@@ -455,6 +473,7 @@ async function loadAccount() {
     const response = await apiRequest("/api/account");
     const account = await response.json();
     accountName = account.username || "Lichess player";
+    accountId = account.id || "";
     $("#account-label").textContent = accountName;
     $("#avatar").textContent = accountName.charAt(0).toUpperCase();
     $("#welcome-name").textContent = accountName;
@@ -581,11 +600,11 @@ async function startSearch(time, increment) {
     if (contentType.includes("application/x-ndjson")) {
       await readNdjson(response, (event) => {
         if (event.type === "gameStart" && searchController === controller) {
-          const gameId = event.gameId || event.game?.id;
+          const game = readGameStart(event);
           searchController = null;
           controller.abort();
           $("#cancel-search").classList.add("hidden");
-          startLichessGame(gameId, event.color);
+          startLichessGame(game.gameId, game.color, game.opponentName);
         }
       }, controller.signal);
     }
@@ -632,7 +651,9 @@ function configureGame(kind, title, options = {}) {
     chess: new Chess(),
     initialFen: options.initialFen || "startpos",
     status: "started",
-    color: options.color || "w",
+    color: normalizePlayerColor(options.color) || "w",
+    colorKnown: Boolean(normalizePlayerColor(options.color)),
+    opponentName: options.opponentName || "",
     whiteName: options.whiteName || (kind === "lichess" ? "White" : "You"),
     blackName: options.blackName || (kind === "bot" ? "Stockfish" : kind === "lichess" ? "Black" : "Player 2"),
     whiteTime: options.time ? options.time * 60_000 : null,
@@ -643,7 +664,6 @@ function configureGame(kind, title, options = {}) {
     gameId: options.gameId || null,
   };
   if (kind === "lichess") {
-    activeGame.color = options.color === "black" || options.color === "b" ? "b" : "w";
     flipped = activeGame.color === "b";
     activeGame.whiteName = options.whiteName || "Lichess opponent";
     activeGame.blackName = options.blackName || "Lichess opponent";
@@ -695,12 +715,12 @@ async function submitOnlineMove(move) {
   }
 }
 
-async function startLichessGame(gameId, color) {
+async function startLichessGame(gameId, color, opponentName) {
   if (!gameId) {
     setSearchStatus("Lichess started a game without an ID.", "error");
     return;
   }
-  configureGame("lichess", "Live game", { gameId, color });
+  configureGame("lichess", "Live game", { gameId, color, opponentName });
   const controller = new AbortController();
   gameController = controller;
   try {
@@ -721,14 +741,34 @@ async function startLichessGame(gameId, color) {
         activeGame.chess = current;
         activeGame.initialFen = initialFen;
         activeGame.status = state.status || "started";
-        activeGame.whiteName = message.white?.user?.name || message.white?.name || "White";
-        activeGame.blackName = message.black?.user?.name || message.black?.name || "Black";
+        const whitePlayer = message.white?.user || message.white || {};
+        const blackPlayer = message.black?.user || message.black || {};
+        const whiteName = whitePlayer.name || whitePlayer.username || "White";
+        const blackName = blackPlayer.name || blackPlayer.username || "Black";
+        const whiteId = String(whitePlayer.id || message.white?.id || "").toLowerCase();
+        const blackId = String(blackPlayer.id || message.black?.id || "").toLowerCase();
+        const currentAccountId = String(accountId).toLowerCase();
+        const currentAccountName = accountName.toLowerCase();
+        if (!activeGame.colorKnown) {
+          if (currentAccountId && whiteId === currentAccountId) activeGame.color = "w";
+          else if (currentAccountId && blackId === currentAccountId) activeGame.color = "b";
+          else if (currentAccountName && whiteName.toLowerCase() === currentAccountName && blackName.toLowerCase() !== currentAccountName) activeGame.color = "w";
+          else if (currentAccountName && blackName.toLowerCase() === currentAccountName && whiteName.toLowerCase() !== currentAccountName) activeGame.color = "b";
+        }
+        activeGame.whiteName = whiteName;
+        activeGame.blackName = blackName;
+        flipped = activeGame.color === "b";
         activeGame.whiteTime = state.wtime ?? activeGame.whiteTime;
         activeGame.blackTime = state.btime ?? activeGame.blackTime;
         activeGame.whiteIncrement = state.winc ?? activeGame.whiteIncrement;
         activeGame.blackIncrement = state.binc ?? activeGame.blackIncrement;
         activeGame.lastClockAt = Date.now();
-        $("#opponent-name").textContent = activeGame.color === "w" ? activeGame.blackName : activeGame.whiteName;
+        const playerName = activeGame.color === "w" ? whiteName : blackName;
+        const streamOpponentName = activeGame.color === "w" ? blackName : whiteName;
+        const displayOpponentName = activeGame.opponentName || (streamOpponentName.toLowerCase() === currentAccountName ? "Opponent" : streamOpponentName);
+        $("#self-name").textContent = accountName || playerName;
+        $("#opponent-name").textContent = displayOpponentName;
+        $("#self-detail").textContent = activeGame.color === "w" ? "White · Lichess" : "Black · Lichess";
         $("#opponent-detail").textContent = activeGame.color === "w" ? "Black · Lichess" : "White · Lichess";
         renderBoard();
       } else if (message.type === "gameState") {
@@ -920,6 +960,7 @@ $("#disconnect-button").addEventListener("click", () => {
     showHome();
   }
   accountName = "";
+  accountId = "";
   $("#account-label").textContent = "Connect Lichess";
   $("#avatar").textContent = "♞";
   $("#welcome-name").textContent = "Make yourself at home";
