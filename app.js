@@ -10,14 +10,26 @@ const redirectUri = window.location.origin + window.location.pathname;
 const oauthScopes = ["board:play", "challenge:read", "challenge:write", "study:read"];
 const tokenStorageKey = "betterlichess.accessToken";
 const clientStorageKey = "betterlichess.clientId";
+const pieceSetStorageKey = "betterlichess.pieceSet";
+const boardThemeStorageKey = "betterlichess.boardTheme";
+const pieceSets = ["maestro", "cburnett", "merida", "alpha", "staunty", "california", "pixel", "kosal", "leipzig", "gioco"];
+const boardThemes = ["maple", "maple2", "lichess-brown", "chesscom-green", "blue-ice", "purple", "marble"];
 const pieceSymbols = {
   wk: "♔", wq: "♕", wr: "♖", wb: "♗", wn: "♘", wp: "♙",
   bk: "♚", bq: "♛", br: "♜", bb: "♝", bn: "♞", bp: "♟",
 };
 const files = "abcdefgh";
+const failedPieceAssets = new Set();
+
+function getStoredChoice(key, choices, fallback) {
+  const saved = localStorage.getItem(key);
+  return choices.includes(saved) ? saved : fallback;
+}
 
 let accessToken = sessionStorage.getItem(tokenStorageKey);
 let clientId = localStorage.getItem(clientStorageKey) || "";
+let pieceSet = getStoredChoice(pieceSetStorageKey, pieceSets, "maestro");
+let boardTheme = getStoredChoice(boardThemeStorageKey, boardThemes, "maple");
 let accountName = "";
 let rated = true;
 let activeGame = null;
@@ -128,6 +140,7 @@ function squareForCoordinates(x, y) {
 
 function renderBoard() {
   if (!activeGame) return;
+  boardElement.dataset.theme = boardTheme;
   const current = activeGame.chess;
   const board = current.board();
   const squares = [];
@@ -147,10 +160,24 @@ function renderBoard() {
       if (legalTargets.includes(square)) button.classList.add("legal");
       if (piece) {
         button.classList.add("occupied");
-        const glyph = document.createElement("span");
-        glyph.className = `piece ${piece.color === "w" ? "white" : "black"}`;
-        glyph.textContent = pieceSymbols[`${piece.color}${piece.type}`];
-        button.append(glyph);
+        const code = `${piece.color}${piece.type.toUpperCase()}`;
+        const assetUrl = `https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/${pieceSet}/${code}.svg`;
+        const image = document.createElement("img");
+        image.className = "piece piece-image";
+        image.src = assetUrl;
+        image.alt = "";
+        image.draggable = false;
+        image.addEventListener("error", () => {
+          if (!failedPieceAssets.has(assetUrl)) {
+            failedPieceAssets.add(assetUrl);
+            console.error(`Could not load the ${pieceSet} piece asset: ${assetUrl}`);
+          }
+          const fallback = document.createElement("span");
+          fallback.className = `piece piece-fallback ${piece.color === "w" ? "white" : "black"}`;
+          fallback.textContent = pieceSymbols[`${piece.color}${piece.type}`];
+          image.replaceWith(fallback);
+        }, { once: true });
+        button.append(image);
       }
       if (lastMove && (lastMove.from === square || lastMove.to === square)) button.classList.add("last-move");
       if (x === 0) {
@@ -171,6 +198,26 @@ function renderBoard() {
   boardElement.replaceChildren(...squares);
   renderMoves();
   updateTurnStatus();
+}
+
+function initializeThemeCustomizer() {
+  const pieceSelect = $("#piece-set-select");
+  const boardSelect = $("#board-theme-select");
+  pieceSelect.value = pieceSet;
+  boardSelect.value = boardTheme;
+  boardElement.dataset.theme = boardTheme;
+  pieceSelect.addEventListener("change", () => {
+    if (!pieceSets.includes(pieceSelect.value)) return;
+    pieceSet = pieceSelect.value;
+    localStorage.setItem(pieceSetStorageKey, pieceSet);
+    if (activeGame) renderBoard();
+  });
+  boardSelect.addEventListener("change", () => {
+    if (!boardThemes.includes(boardSelect.value)) return;
+    boardTheme = boardSelect.value;
+    localStorage.setItem(boardThemeStorageKey, boardTheme);
+    boardElement.dataset.theme = boardTheme;
+  });
 }
 
 function renderMoves() {
@@ -939,5 +986,6 @@ window.addEventListener("beforeunload", () => {
 $("#client-id").value = clientId;
 $("#redirect-preview").textContent = redirectUri;
 $("#bot-level-value").textContent = $("#bot-level").value;
+initializeThemeCustomizer();
 if (accessToken) loadAccount();
 finishOAuth();
