@@ -12,8 +12,14 @@ const tokenStorageKey = "betterlichess.accessToken";
 const clientStorageKey = "betterlichess.clientId";
 const pieceSetStorageKey = "betterlichess.pieceSet";
 const boardThemeStorageKey = "betterlichess.boardTheme";
-const pieceSets = ["maestro", "cburnett", "merida", "alpha", "staunty", "california", "pixel", "kosal", "leipzig", "gioco"];
-const boardThemes = ["maple", "maple2", "lichess-brown", "chesscom-green", "blue-ice", "purple", "marble"];
+const pieceSets = ["maestro", "cburnett", "merida", "staunty", "alpha", "california"];
+const boardThemes = ["maple", "maple2", "brown", "green", "blue", "marble"];
+const themeLabels = {
+  piece: { maestro: "Maestro", cburnett: "Cburnett", merida: "Merida", staunty: "Staunty", alpha: "Alpha", california: "California" },
+  board: { maple: "Maple", maple2: "Maple 2 (Warm Wood)", brown: "Lichess Brown", green: "Chess.com Green", blue: "Blue / Ice", marble: "Marble" },
+};
+const soundBaseUrl = "https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/sound/standard/";
+const soundAudio = new Map();
 const pieceSymbols = {
   wk: "♔", wq: "♕", wr: "♖", wb: "♗", wn: "♘", wp: "♙",
   bk: "♚", bq: "♛", br: "♜", bb: "♝", bn: "♞", bp: "♟",
@@ -23,7 +29,15 @@ const failedPieceAssets = new Set();
 
 function getStoredChoice(key, choices, fallback) {
   const saved = localStorage.getItem(key);
-  return choices.includes(saved) ? saved : fallback;
+  const aliases = {
+    "lichess-brown": "brown",
+    "chesscom-green": "green",
+    "blue-ice": "blue",
+  };
+  const migrated = key === boardThemeStorageKey ? aliases[saved] || saved : saved;
+  if (migrated !== saved && choices.includes(migrated)) localStorage.setItem(key, migrated);
+  if (choices.includes(migrated)) return migrated;
+  return fallback;
 }
 
 function normalizePlayerColor(color) {
@@ -40,6 +54,14 @@ function readGameStart(event) {
     gameId: event.gameId || game.id,
     color: normalizePlayerColor(event.color || game.color),
     opponentName,
+    metadata: {
+      clock: game.clock,
+      rated: game.rated,
+      speed: game.speed || game.perf,
+      variant: game.variant,
+      initial: game.initial,
+      increment: game.increment,
+    },
   };
 }
 
@@ -49,6 +71,7 @@ let pieceSet = getStoredChoice(pieceSetStorageKey, pieceSets, "maestro");
 let boardTheme = getStoredChoice(boardThemeStorageKey, boardThemes, "maple");
 let accountName = "";
 let accountId = "";
+let accountRatings = {};
 let rated = true;
 let activeGame = null;
 let selectedSquare = null;
@@ -66,6 +89,8 @@ let viewedPly = null;
 function setConnection(connected, label) {
   $("#connection-dot").classList.toggle("offline", !connected);
   $("#connection-label").textContent = label;
+  $("#game-connection-dot").classList.toggle("offline", !connected);
+  $("#game-connection-label").textContent = label;
 }
 
 function setSearchStatus(message, status = "") {
@@ -83,6 +108,13 @@ function setGameError(message) {
 function showHome() {
   homeScreen.classList.remove("hidden");
   gameScreen.classList.add("hidden");
+  $("#nav-quick-pairing").classList.add("active");
+  $("#nav-local-mode").classList.remove("active");
+}
+
+function setActiveNavigation(active) {
+  $("#nav-quick-pairing").classList.toggle("active", active === "quick");
+  $("#nav-local-mode").classList.toggle("active", active === "local");
 }
 
 function stopGameStream() {
@@ -124,26 +156,34 @@ function currentPgn() {
   return activeGame.chess.pgn({ maxWidth: 80, newline: "\n" });
 }
 
-function playMoveSound() {
-  try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
-    const context = new AudioContextClass();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(520, context.currentTime);
-    oscillator.frequency.exponentialRampToValueAtTime(260, context.currentTime + 0.055);
-    gain.gain.setValueAtTime(0.08, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.08);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.085);
-    oscillator.onended = () => context.close();
-  } catch (error) {
-    console.warn("Could not play the move sound.", error);
+function playOfficialSound(name) {
+  const filenames = {
+    move: "Move.mp3",
+    capture: "Capture.mp3",
+    check: "Check.mp3",
+    notify: "GenericNotify.mp3",
+  };
+  const filename = filenames[name];
+  if (!filename) return;
+  let audio = soundAudio.get(name);
+  if (!audio) {
+    audio = new Audio(`${soundBaseUrl}${filename}`);
+    soundAudio.set(name, audio);
   }
+  audio.currentTime = 0;
+  audio.play().catch((error) => console.warn(`Could not play the ${name} sound.`, error));
+}
+
+function playMoveSound(move) {
+  if (activeGame?.chess.isCheck()) playOfficialSound("check");
+  else if (move?.captured) playOfficialSound("capture");
+  else playOfficialSound("move");
+}
+
+function gameStartSound() {
+  if (!activeGame || activeGame.startSoundPlayed) return;
+  activeGame.startSoundPlayed = true;
+  playOfficialSound("notify");
 }
 
 function coordinatesFor(square) {
@@ -198,14 +238,15 @@ function renderBoard() {
         button.append(image);
       }
       if (lastMove && (lastMove.from === square || lastMove.to === square)) button.classList.add("last-move");
-      if (x === 0) {
+      if (x === 7) {
         const rank = document.createElement("span");
-        rank.className = "coordinate";
+        rank.className = "coordinate rank-coordinate";
         rank.textContent = square[1];
         button.append(rank);
-      } else if (y === 7) {
+      }
+      if (y === 7) {
         const file = document.createElement("span");
-        file.className = "coordinate";
+        file.className = "coordinate file-coordinate";
         file.textContent = square[0];
         button.append(file);
       }
@@ -215,27 +256,94 @@ function renderBoard() {
   }
   boardElement.replaceChildren(...squares);
   renderMoves();
+  renderCapturedPieces();
+  renderPlayerInfo();
   updateTurnStatus();
 }
 
 function initializeThemeCustomizer() {
-  const pieceSelect = $("#piece-set-select");
-  const boardSelect = $("#board-theme-select");
-  pieceSelect.value = pieceSet;
-  boardSelect.value = boardTheme;
+  const pieceSelects = document.querySelectorAll('[data-theme-select="piece"]');
+  const boardSelects = document.querySelectorAll('[data-theme-select="board"]');
+  for (const select of pieceSelects) {
+    for (const value of pieceSets) select.add(new Option(themeLabels.piece[value], value));
+    select.value = pieceSet;
+    select.addEventListener("change", () => {
+      if (!pieceSets.includes(select.value)) return;
+      pieceSet = select.value;
+      localStorage.setItem(pieceSetStorageKey, pieceSet);
+      pieceSelects.forEach((peer) => { peer.value = pieceSet; });
+      if (activeGame) renderBoard();
+    });
+  }
+  for (const select of boardSelects) {
+    for (const value of boardThemes) select.add(new Option(themeLabels.board[value], value));
+    select.value = boardTheme;
+    select.addEventListener("change", () => {
+      if (!boardThemes.includes(select.value)) return;
+      boardTheme = select.value;
+      localStorage.setItem(boardThemeStorageKey, boardTheme);
+      boardSelects.forEach((peer) => { peer.value = boardTheme; });
+      boardElement.dataset.theme = boardTheme;
+    });
+  }
   boardElement.dataset.theme = boardTheme;
-  pieceSelect.addEventListener("change", () => {
-    if (!pieceSets.includes(pieceSelect.value)) return;
-    pieceSet = pieceSelect.value;
-    localStorage.setItem(pieceSetStorageKey, pieceSet);
-    if (activeGame) renderBoard();
-  });
-  boardSelect.addEventListener("change", () => {
-    if (!boardThemes.includes(boardSelect.value)) return;
-    boardTheme = boardSelect.value;
-    localStorage.setItem(boardThemeStorageKey, boardTheme);
-    boardElement.dataset.theme = boardTheme;
-  });
+}
+
+function renderCapturedPieces() {
+  if (!activeGame) return;
+  const captures = { w: [], b: [] };
+  for (const move of activeGame.chess.history({ verbose: true })) {
+    if (move.captured) captures[move.color].push(`${move.color === "w" ? "b" : "w"}${move.captured.toUpperCase()}`);
+  }
+  for (const color of ["w", "b"]) {
+    const container = color === "w" ? $("#white-captures") : $("#black-captures");
+    const fragment = document.createDocumentFragment();
+    for (const code of captures[color]) {
+      const image = document.createElement("img");
+      image.src = `https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/${pieceSet}/${code}.svg`;
+      image.alt = "";
+      image.title = "Captured piece";
+      fragment.append(image);
+    }
+    container.replaceChildren(fragment);
+  }
+}
+
+function renderPlayerInfo() {
+  if (!activeGame) return;
+  const whiteName = activeGame.whiteName || "White";
+  const blackName = activeGame.blackName || "Black";
+  const whiteRating = activeGame.whiteRating ?? "—";
+  const blackRating = activeGame.blackRating ?? "—";
+  $("#info-white-name").textContent = whiteName;
+  $("#info-black-name").textContent = blackName;
+  $("#info-white-rating").textContent = whiteRating === "—" ? "Rating unavailable" : `${whiteRating} rating`;
+  $("#info-black-rating").textContent = blackRating === "—" ? "Rating unavailable" : `${blackRating} rating`;
+  const ownName = activeGame.color === "w" ? whiteName : blackName;
+  const opponentName = activeGame.color === "w" ? blackName : whiteName;
+  const ownRating = activeGame.color === "w" ? whiteRating : blackRating;
+  const opponentRating = activeGame.color === "w" ? blackRating : whiteRating;
+  $("#self-name").textContent = activeGame.kind === "lichess" ? accountName || ownName : ownName;
+  $("#opponent-name").textContent = activeGame.opponentName || opponentName;
+  $("#self-rating").textContent = ownRating === "—"
+    ? (activeGame.kind === "lichess" ? accountRatings.rapid || "—" : "Local")
+    : ownRating;
+  $("#opponent-rating").textContent = opponentRating;
+}
+
+function updateGameMetadata(metadata = {}) {
+  if (!activeGame) return;
+  const clock = metadata.clock || {};
+  const initialSeconds = clock.initial ?? metadata.initial;
+  const incrementSeconds = clock.increment ?? metadata.increment;
+  const timeControl = Number.isFinite(Number(initialSeconds))
+    ? `${Math.round(Number(initialSeconds) / 60)}+${Number(incrementSeconds || 0)}`
+    : activeGame.timeControl || "Local";
+  const mode = metadata.rated === true ? "Rated" : metadata.rated === false ? "Casual" : activeGame.kind === "lichess" ? "Lichess" : "Casual";
+  const variant = metadata.variant?.name || metadata.variant?.key || activeGame.variant || "Standard";
+  $("#game-meta-time").textContent = timeControl;
+  $("#game-meta-detail").textContent = `${mode} · ${String(variant).replace(/^./, (letter) => letter.toUpperCase())}`;
+  $("#game-mode-badge").textContent = activeGame.kind === "lichess" ? (mode === "Rated" ? "RATED" : "CASUAL") : activeGame.kind === "bot" ? "BOT" : "LOCAL";
 }
 
 function renderMoves() {
@@ -263,7 +371,7 @@ function renderMoves() {
       button.className = "move-cell";
       button.textContent = move.san;
       button.setAttribute("aria-label", `Move ${ply + 1}: ${move.san}`);
-      if (viewedPly === ply) button.classList.add("active");
+      if (viewedPly === ply || (viewedPly === null && ply === history.length - 1)) button.classList.add("active");
       button.addEventListener("click", () => viewPosition(ply));
       rows.push(button);
     }
@@ -327,10 +435,15 @@ function updateTurnStatus() {
   }
   status.replaceChildren(indicator, document.createTextNode(message));
   status.classList.toggle("error", Boolean(activeGame.error));
+  $("#takeback-button").disabled = finished || activeGame.kind !== "lichess";
   $("#draw-button").disabled = finished || activeGame.kind !== "lichess";
   $("#resign-button").disabled = finished || activeGame.kind !== "lichess";
   $("#chat-input").disabled = activeGame.kind !== "lichess" || finished;
   $("#chat-form").querySelector("button").disabled = activeGame.kind !== "lichess" || finished;
+  if (finished && !activeGame.endSoundPlayed) {
+    activeGame.endSoundPlayed = true;
+    playOfficialSound("notify");
+  }
   if (finished) {
     $("#game-title").textContent = chess.isCheckmate() ? "Checkmate" : `Game ${activeGame.status !== "started" ? activeGame.status : "over"}`;
   }
@@ -355,7 +468,7 @@ function handleSquareClick(square) {
         selectedSquare = null;
         legalTargets = [];
         viewedPly = null;
-        playMoveSound();
+        playMoveSound(move);
         renderBoard();
         if (activeGame.kind === "lichess") submitOnlineMove(move);
         else if (activeGame.kind === "bot" && !chess.isGameOver()) requestBotMove();
@@ -451,9 +564,9 @@ async function watchEvents() {
           $("#cancel-search").classList.add("hidden");
           document.querySelectorAll(".pair-tile").forEach((tile) => { tile.disabled = false; });
           setSearchStatus("Opponent found. Opening your game…");
-          startLichessGame(game.gameId, game.color, game.opponentName);
+          startLichessGame(game.gameId, game.color, game.opponentName, game.metadata);
         } else if (event.type === "gameFinish" && activeGame && (event.game?.id || event.gameId) === activeGame.gameId) {
-          activeGame.status = event.game.status || "finished";
+          activeGame.status = event.game?.status || "finished";
           renderBoard();
         }
       }, signal);
@@ -479,9 +592,17 @@ async function loadAccount() {
     $("#welcome-name").textContent = accountName;
     $("#welcome-caption").textContent = "Ready for a game on the Lichess pool";
     const perfs = account.perfs || {};
+    accountRatings = {
+      rapid: perfs.rapid?.rating ?? null,
+      blitz: perfs.blitz?.rating ?? null,
+      classical: perfs.classical?.rating ?? null,
+    };
     $("#rating-rapid").textContent = perfs.rapid?.rating ?? "—";
     $("#rating-blitz").textContent = perfs.blitz?.rating ?? "—";
     $("#rating-classical").textContent = perfs.classical?.rating ?? "—";
+    $("#nav-rating-rapid").textContent = perfs.rapid?.rating ?? "—";
+    $("#nav-rating-blitz").textContent = perfs.blitz?.rating ?? "—";
+    $("#nav-rating-classical").textContent = perfs.classical?.rating ?? "—";
     setConnection(true, "Lichess connected");
     watchEvents();
   } catch (error) {
@@ -604,7 +725,7 @@ async function startSearch(time, increment) {
           searchController = null;
           controller.abort();
           $("#cancel-search").classList.add("hidden");
-          startLichessGame(game.gameId, game.color, game.opponentName);
+          startLichessGame(game.gameId, game.color, game.opponentName, game.metadata);
         }
       }, controller.signal);
     }
@@ -656,6 +777,11 @@ function configureGame(kind, title, options = {}) {
     opponentName: options.opponentName || "",
     whiteName: options.whiteName || (kind === "lichess" ? "White" : "You"),
     blackName: options.blackName || (kind === "bot" ? "Stockfish" : kind === "lichess" ? "Black" : "Player 2"),
+    whiteRating: options.whiteRating ?? null,
+    blackRating: options.blackRating ?? null,
+    timeControl: options.time ? `${options.time}+${options.increment || 0}` : "Local",
+    rated: options.rated ?? false,
+    variant: "Standard",
     whiteTime: options.time ? options.time * 60_000 : null,
     blackTime: options.time ? options.time * 60_000 : null,
     whiteIncrement: (options.increment || 0) * 1000,
@@ -668,6 +794,7 @@ function configureGame(kind, title, options = {}) {
     activeGame.whiteName = options.whiteName || "Lichess opponent";
     activeGame.blackName = options.blackName || "Lichess opponent";
   }
+  if (kind !== "lichess" && accountRatings.rapid != null) activeGame.whiteRating = accountRatings.rapid;
   $("#game-mode-label").textContent = kind === "lichess" ? "LICHESS LIVE GAME" : kind === "bot" ? "VS. STOCKFISH" : "PASS & PLAY";
   $("#game-title").textContent = title;
   $("#self-name").textContent = kind === "lichess" ? accountName : "You";
@@ -679,7 +806,13 @@ function configureGame(kind, title, options = {}) {
   $("#chat-messages").replaceChildren();
   homeScreen.classList.add("hidden");
   gameScreen.classList.remove("hidden");
+  $("#game-connection-dot").classList.toggle("offline", kind !== "lichess");
+  $("#game-connection-label").textContent = kind === "lichess" ? "Lichess live" : "Local game";
+  updateGameMetadata({ rated: activeGame.rated, clock: options.time ? { initial: options.time * 60, increment: options.increment || 0 } : null, variant: { name: "Standard" } });
+  renderPlayerInfo();
+  setActiveNavigation("game");
   renderBoard();
+  gameStartSound();
   gameClockInterval = window.setInterval(tickClocks, 250);
 }
 
@@ -715,12 +848,19 @@ async function submitOnlineMove(move) {
   }
 }
 
-async function startLichessGame(gameId, color, opponentName) {
+async function startLichessGame(gameId, color, opponentName, metadata = {}) {
   if (!gameId) {
     setSearchStatus("Lichess started a game without an ID.", "error");
     return;
   }
-  configureGame("lichess", "Live game", { gameId, color, opponentName });
+  configureGame("lichess", "Live game", {
+    gameId,
+    color,
+    opponentName,
+    rated: metadata.rated,
+    time: metadata.clock?.initial ? metadata.clock.initial / 60 : undefined,
+    increment: metadata.clock?.increment,
+  });
   const controller = new AbortController();
   gameController = controller;
   try {
@@ -757,12 +897,19 @@ async function startLichessGame(gameId, color, opponentName) {
         }
         activeGame.whiteName = whiteName;
         activeGame.blackName = blackName;
+        activeGame.whiteRating = whitePlayer.rating ?? message.white?.rating ?? null;
+        activeGame.blackRating = blackPlayer.rating ?? message.black?.rating ?? null;
         flipped = activeGame.color === "b";
         activeGame.whiteTime = state.wtime ?? activeGame.whiteTime;
         activeGame.blackTime = state.btime ?? activeGame.blackTime;
         activeGame.whiteIncrement = state.winc ?? activeGame.whiteIncrement;
         activeGame.blackIncrement = state.binc ?? activeGame.blackIncrement;
         activeGame.lastClockAt = Date.now();
+        activeGame.rated = message.rated ?? activeGame.rated;
+        activeGame.variant = message.variant?.name || "Standard";
+        activeGame.timeControl = message.clock?.initial
+          ? `${Math.round(message.clock.initial / 60)}+${message.clock.increment || 0}`
+          : activeGame.timeControl;
         const playerName = activeGame.color === "w" ? whiteName : blackName;
         const streamOpponentName = activeGame.color === "w" ? blackName : whiteName;
         const displayOpponentName = activeGame.opponentName || (streamOpponentName.toLowerCase() === currentAccountName ? "Opponent" : streamOpponentName);
@@ -770,6 +917,7 @@ async function startLichessGame(gameId, color, opponentName) {
         $("#opponent-name").textContent = displayOpponentName;
         $("#self-detail").textContent = activeGame.color === "w" ? "White · Lichess" : "Black · Lichess";
         $("#opponent-detail").textContent = activeGame.color === "w" ? "Black · Lichess" : "White · Lichess";
+        updateGameMetadata({ rated: activeGame.rated, clock: message.clock, variant: message.variant, speed: message.speed });
         renderBoard();
       } else if (message.type === "gameState") {
         const current = activeGame.chess;
@@ -786,7 +934,7 @@ async function startLichessGame(gameId, color, opponentName) {
         activeGame.blackTime = message.btime ?? activeGame.blackTime;
         activeGame.lastClockAt = Date.now();
         lastMove = latest ? { from: latest.from, to: latest.to } : null;
-        if (updated.history().length > current.history().length) playMoveSound();
+        if (updated.history().length > current.history().length) playMoveSound(latest);
         renderBoard();
       } else if (message.type === "chatLine" && message.room === "player") {
         if (message.username === accountName && activeGame.ownChatEchoes?.includes(message.text)) {
@@ -848,7 +996,7 @@ function createStockfishWorker(level) {
     botThinking = false;
     if (move) {
       lastMove = { from: move.from, to: move.to };
-      playMoveSound();
+      playMoveSound(move);
       renderBoard();
     }
   };
@@ -968,6 +1116,10 @@ $("#disconnect-button").addEventListener("click", () => {
   $("#rating-rapid").textContent = "—";
   $("#rating-blitz").textContent = "—";
   $("#rating-classical").textContent = "—";
+  $("#nav-rating-rapid").textContent = "—";
+  $("#nav-rating-blitz").textContent = "—";
+  $("#nav-rating-classical").textContent = "—";
+  accountRatings = {};
   setConnection(false, "Offline mode");
   setSearchStatus("Connect your Lichess account to find a game.");
   loginDialog.close();
@@ -990,9 +1142,49 @@ $("#start-bot-button").addEventListener("click", () => {
   botDialog.close();
   startBotGame();
 });
+$("#nav-quick-pairing").addEventListener("click", () => {
+  if (!gameScreen.classList.contains("hidden")) {
+    stopGameStream();
+    activeGame = null;
+  }
+  showHome();
+  $("#pairing-panel").scrollIntoView({ behavior: "smooth", block: "center" });
+});
+$("#nav-local-mode").addEventListener("click", () => {
+  if (!gameScreen.classList.contains("hidden")) {
+    stopGameStream();
+    activeGame = null;
+  }
+  showHome();
+  setActiveNavigation("local");
+  $("#local-panel").scrollIntoView({ behavior: "smooth", block: "center" });
+});
+$("#theme-customizer-button").addEventListener("click", () => {
+  const target = gameScreen.classList.contains("hidden") ? $("#home-theme-customizer") : $("#game-theme-customizer");
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.querySelector("select")?.focus({ preventScroll: true });
+});
+$("#theme-customizer-open").addEventListener("click", () => {
+  $("#piece-set-select").focus();
+});
 $("#flip-button").addEventListener("click", () => {
   flipped = !flipped;
   renderBoard();
+});
+$("#first-move-button").addEventListener("click", () => viewPosition(-1));
+$("#prev-move-button").addEventListener("click", () => {
+  if (!activeGame) return;
+  const historyLength = activeGame.chess.history().length;
+  const currentPly = viewedPly === null ? historyLength - 1 : viewedPly;
+  viewPosition(Math.max(-1, currentPly - 1));
+});
+$("#next-move-button").addEventListener("click", () => {
+  if (!activeGame || viewedPly === null) return;
+  viewPosition(Math.min(activeGame.chess.history().length - 1, viewedPly + 1));
+});
+$("#last-move-button").addEventListener("click", () => {
+  if (!activeGame) return;
+  viewPosition(activeGame.chess.history().length - 1);
 });
 $("#back-button").addEventListener("click", () => {
   stopGameStream();
@@ -1009,6 +1201,7 @@ $("#new-game-button").addEventListener("click", () => {
   }
 });
 $("#draw-button").addEventListener("click", () => submitGameAction("draw/yes"));
+$("#takeback-button").addEventListener("click", () => submitGameAction("takeback/yes"));
 $("#resign-button").addEventListener("click", () => {
   if (window.confirm("Resign this game?")) submitGameAction("resign");
 });
