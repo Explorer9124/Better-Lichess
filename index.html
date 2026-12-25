@@ -90,6 +90,34 @@
             </section>
             <aside class="game-sidebar">
               <div class="sidebar-game-head"><div class="eyebrow muted">GAME IN PROGRESS</div><div id="turn-status" class="turn-status"><span class="status-indicator"></span>Your turn</div></div>
+              <section class="customizer-panel" aria-labelledby="customizer-title">
+                <div class="customizer-heading"><span class="eyebrow muted">MAKE IT YOURS</span><h3 id="customizer-title">Board &amp; Piece Customizer</h3></div>
+                <label class="customizer-field" for="piece-set-select"><span>PIECE SET</span>
+                  <select id="piece-set-select">
+                    <option value="maestro">Maestro</option>
+                    <option value="cburnett">Cburnett</option>
+                    <option value="merida">Merida</option>
+                    <option value="alpha">Alpha</option>
+                    <option value="staunty">Staunty</option>
+                    <option value="california">California</option>
+                    <option value="pixel">Pixel</option>
+                    <option value="kosal">Kosal</option>
+                    <option value="leipzig">Leipzig</option>
+                    <option value="gioco">Gioco</option>
+                  </select>
+                </label>
+                <label class="customizer-field" for="board-theme-select"><span>BOARD THEME</span>
+                  <select id="board-theme-select">
+                    <option value="maple">Maple</option>
+                    <option value="maple2">Maple 2 (Warm Wood)</option>
+                    <option value="lichess-brown">Lichess Brown</option>
+                    <option value="chesscom-green">Chess.com Green</option>
+                    <option value="blue-ice">Blue / Ice</option>
+                    <option value="purple">Purple</option>
+                    <option value="marble">Marble</option>
+                  </select>
+                </label>
+              </section>
               <div id="move-list" class="move-list" aria-label="Move list"><div class="empty-moves">Your moves will appear here.</div></div>
               <div class="game-actions"><button id="draw-button" class="secondary-action" type="button">Offer draw</button><button id="resign-button" class="secondary-action resign-action" type="button">Resign</button></div>
               <form id="chat-form" class="chat-form"><label for="chat-input">GAME CHAT</label><div class="chat-entry"><input id="chat-input" type="text" maxlength="140" placeholder="Say hello…" autocomplete="off"><button type="submit" aria-label="Send message">↑</button></div><div id="chat-messages" class="chat-messages" aria-live="polite"></div></form>
